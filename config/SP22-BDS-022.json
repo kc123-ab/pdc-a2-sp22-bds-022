@@ -1,0 +1,11 @@
+{
+  "student_id": "SP22-BDS-022",
+  "name": "KHULDOON AHMED",
+  "seed": 1577504865,
+  "dataset": "dansbecker/food-101",
+  "train_frac": 0.7,
+  "test_frac": 0.2,
+  "reserved_frac": 0.1,
+  "github_repo": "pdc-a2-sp22-bds-022",
+  "dockerhub_repo": "sp22-bds-022-food101"
+}
