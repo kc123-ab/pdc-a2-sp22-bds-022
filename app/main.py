@@ -24,14 +24,16 @@ model.eval()
 METRICS = json.load(open(METRICS_PATH))
 
 # exactly the same preprocessing as the test evaluation in kaggle/train.py
-test_tf = T.Compose([T.Resize(256), T.CenterCrop(224), T.PILToTensor()])
+IMG = ckpt.get("img_size", 224)
+RESIZE = ckpt.get("resize", 256)
+test_tf = T.Compose([T.Resize(RESIZE), T.CenterCrop(IMG), T.PILToTensor()])
 MEAN = torch.tensor([0.485, 0.456, 0.406]).view(1, 3, 1, 1) * 255
 STD = torch.tensor([0.229, 0.224, 0.225]).view(1, 3, 1, 1) * 255
 
 
 def load_image(data):
     im = Image.open(io.BytesIO(data))
-    im.draft("RGB", (320, 320))
+    im.draft("RGB", (IMG, IMG))
     return im.convert("RGB")
 
 
