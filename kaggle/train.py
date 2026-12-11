@@ -22,7 +22,11 @@ BATCH_SLUG = "sp22-bds-022-batches"
 CKPT_SLUG = "sp22-bds-022-checkpoint"
 INPUT = os.environ.get("INPUT_ROOT", "/kaggle/input")
 OUT = os.environ.get("OUT_DIR", "/kaggle/working")
-FIRST_EPOCHS = int(os.environ.get("FIRST_EPOCHS", 16))
+FIRST_EPOCHS = int(os.environ.get("FIRST_EPOCHS", 16))   # upper bound is 20, see time budget
+MAX_EPOCHS = 20
+BUDGET_MIN = float(os.environ.get("BUDGET_MIN", 70))      # first run must land in 30-90 min
+IMG = int(os.environ.get("IMG", 176))                       # train/test crop size
+RESIZE = round(IMG * 256 / 224)                             # test: resize shorter side, then center crop
 RETRAIN_EPOCHS = int(os.environ.get("RETRAIN_EPOCHS", 5))
 RETRAIN_EXTRA = int(os.environ.get("RETRAIN_EXTRA", 30000))
 BATCH = int(os.environ.get("BATCH", 128))
@@ -67,13 +71,13 @@ def find_food_dir():
 def load_image(path):
     """Same loader is used by the web app, so /predict matches the test evaluation."""
     im = Image.open(path)
-    im.draft("RGB", (320, 320))  # fast JPEG decode at reduced scale
+    im.draft("RGB", (IMG, IMG))  # JPEG decoded at 1/2 scale when big enough: ~4x less CPU
     return im.convert("RGB")
 
 
-train_tf = T.Compose([T.RandomResizedCrop(224, scale=(0.35, 1.0)), T.RandomHorizontalFlip(),
+train_tf = T.Compose([T.RandomResizedCrop(IMG, scale=(0.35, 1.0)), T.RandomHorizontalFlip(),
                       T.PILToTensor()])
-test_tf = T.Compose([T.Resize(256), T.CenterCrop(224), T.PILToTensor()])
+test_tf = T.Compose([T.Resize(RESIZE), T.CenterCrop(IMG), T.PILToTensor()])
 
 
 class FoodDS(Dataset):
@@ -130,11 +134,17 @@ def evaluate(model, loader):
     return correct / seen
 
 
+PLAN = {"total_steps": 1, "warmup": 0}
+
+
 def make_sched(opt, total_steps, warmup):
+    PLAN.update(total_steps=total_steps, warmup=warmup)  # total_steps can be changed later
+
     def f(step):
-        if step < warmup:
-            return (step + 1) / warmup
-        p = (step - warmup) / max(1, total_steps - warmup)
+        w, tot = PLAN["warmup"], PLAN["total_steps"]
+        if step < w:
+            return (step + 1) / w
+        p = (step - w) / max(1, tot - w)
         return 0.5 * (1 + math.cos(math.pi * min(1.0, p)))
     return torch.optim.lr_scheduler.LambdaLR(opt, f)
 
@@ -167,7 +177,7 @@ def main():
     lbl = lambda i: cidx[i.split("/")[0]]
 
     ckpts = find_file(cdir, "model.pt")
-    workers = min(8, os.cpu_count() or 2)
+    workers = min(8, 2 * (os.cpu_count() or 2))  # extra workers hide file-read latency
     test_loader = DataLoader(FoodDS([(i, lbl(i)) for i in test_ids], img_dir, test_tf),
                              batch_size=BATCH * 2, shuffle=False, num_workers=workers,
                              pin_memory=True, persistent_workers=True)
@@ -217,10 +227,13 @@ def main():
     steps = epochs * len(train_loader)
     sched = make_sched(opt, steps, warmup=len(train_loader) // 2 if not ckpts else 0)
     multi = nn.DataParallel(base) if n_gpu > 1 else base
-    log(f"training on {len(items)} images, {epochs} epochs, batch {BATCH}, lr {lr}")
+    log(f"training on {len(items)} images, up to {epochs} epochs, img {IMG}, batch {BATCH}, "
+        f"lr {lr}, {workers} loader workers")
 
     t_train = time.time()
-    for ep in range(1, epochs + 1):
+    ep = 0
+    while ep < epochs:
+        ep += 1
         # first run: epoch 1 on a single GPU to measure the 1-GPU epoch time
         model = base if (not ckpts and ep == 1) else multi
         g = 1 if model is base else n_gpu
@@ -232,6 +245,15 @@ def main():
             extra["epoch_seconds_1gpu"] = round(dt, 1)
         if not ckpts and ep == 2:
             extra["epoch_seconds_2gpu"] = round(dt, 1)
+            # time budget: choose the epoch count so the whole first run takes ~BUDGET_MIN
+            spent = time.time() - t_train
+            eval_est = dt * len(test_ids) / max(1, len(items)) * 0.6
+            fit = int((BUDGET_MIN * 60 - spent - eval_est) // dt) + 2
+            new_epochs = max(3, min(MAX_EPOCHS, fit))
+            if new_epochs != epochs:
+                log(f"time budget {BUDGET_MIN:.0f} min: {epochs} -> {new_epochs} epochs")
+                epochs = new_epochs
+                PLAN["total_steps"] = epochs * len(train_loader)
 
     test_acc = evaluate(multi, test_loader)
     minutes = (time.time() - t_train) / 60
@@ -246,7 +268,9 @@ def main():
         gpus, train_minutes = old.get("gpus", n_gpu), old.get("train_minutes", round(minutes, 1))
         extra["retrain_minutes"] = round(minutes, 1)
 
-    torch.save({"arch": "resnet50", "classes": classes, "state_dict": base.state_dict()},
+    extra["epochs"] = epochs
+    torch.save({"arch": "resnet50", "classes": classes, "img_size": IMG, "resize": RESIZE,
+                "state_dict": base.state_dict()},
                os.path.join(OUT, "model.pt"))
     metrics = {"accuracy": round(test_acc, 4), "model_version": "build-0",
                "trained_on_batch": batch_name, "gpus": gpus, "train_minutes": train_minutes,
