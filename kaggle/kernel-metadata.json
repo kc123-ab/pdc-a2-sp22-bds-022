@@ -1,0 +1,19 @@
+{
+  "id": "khuldoonahmed/sp22-bds-022-train",
+  "title": "sp22-bds-022-train",
+  "code_file": "train.py",
+  "language": "python",
+  "kernel_type": "script",
+  "is_private": true,
+  "enable_gpu": true,
+  "enable_tpu": false,
+  "enable_internet": true,
+  "dataset_sources": [
+    "dansbecker/food-101",
+    "khuldoonahmed/sp22-bds-022-batches",
+    "khuldoonahmed/sp22-bds-022-checkpoint"
+  ],
+  "competition_sources": [],
+  "kernel_sources": [],
+  "model_sources": []
+}
